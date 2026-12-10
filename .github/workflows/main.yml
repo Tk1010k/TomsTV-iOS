@@ -1,0 +1,40 @@
+name: iOS-Bau
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  bau:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Entpacken
+        run: |
+          unzip -q TomsTV-iOS.zip -d app
+          echo "APP=$(dirname "$(find app -name project.yml | head -1)")" >> "$GITHUB_ENV"
+      - name: Projekt vorbereiten
+        run: |
+          brew install xcodegen
+          command -v pod || brew install cocoapods
+          cd "$APP" && xcodegen generate && pod install --repo-update
+      - name: Bauen
+        run: |
+          set -o pipefail
+          cd "$APP"
+          xcodebuild -workspace TomsTV.xcworkspace -scheme TomsTV -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath out CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee bau.log | tail -40
+      - name: Fehler anzeigen
+        if: failure()
+        run: grep -E "error:" "$APP/bau.log" | sort -u | head -30 || true
+      - name: IPA veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$APP"
+          V=$(sed -n 's/.*MARKETING_VERSION: "\(.*\)".*/\1/p' project.yml)
+          mkdir Payload && cp -R out/Build/Products/Release-iphoneos/TomsTV.app Payload/
+          test -d Payload/TomsTV.app/Frameworks/MobileVLCKit.framework || echo "Hinweis: VLCKit ist nicht als Framework eingebettet"
+          zip -qry TomsTV.ipa Payload
+          gh release view "$V" >/dev/null 2>&1 || gh release create "$V" --title "$V" --notes "Tom's TV iOS $V"
+          gh release upload "$V" TomsTV.ipa --clobber
